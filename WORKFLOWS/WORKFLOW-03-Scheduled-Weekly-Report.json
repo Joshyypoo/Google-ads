@@ -1,0 +1,189 @@
+{
+  "name": "[PROD] Google Ads Manager - Scheduled Weekly Report",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "cronExpression", "expression": "0 8 * * 1" }]
+        }
+      },
+      "id": "schedule-trigger-1",
+      "name": "Every Monday 8AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300],
+      "notes": "Runs every Monday at 8:00 AM. Adjust timezone in n8n settings."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://googleads.googleapis.com/v17/customers/{{ $env.GOOGLE_ADS_CUSTOMER_ID }}/googleAds:search",
+        "authentication": "oAuth2",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "developer-token", "value": "={{ $credentials.developerToken }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "SELECT campaign.name, campaign.status, metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions, metrics.average_cpc, metrics.ctr FROM campaign WHERE segments.date DURING LAST_7_DAYS AND campaign.status != 'REMOVED' ORDER BY metrics.cost_micros DESC"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http-fetch-campaigns-1",
+      "name": "Fetch Campaign Performance",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 180],
+      "notes": "GAQL query: last 7 days campaign performance"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://googleads.googleapis.com/v17/customers/{{ $env.GOOGLE_ADS_CUSTOMER_ID }}/googleAds:search",
+        "authentication": "oAuth2",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "developer-token", "value": "={{ $credentials.developerToken }}" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "SELECT ad_group_criterion.keyword.text, ad_group_criterion.keyword.match_type, metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.average_cpc, ad_group_criterion.quality_info.quality_score FROM ad_group_criterion WHERE segments.date DURING LAST_7_DAYS AND ad_group_criterion.type = 'KEYWORD' AND ad_group_criterion.status != 'REMOVED' ORDER BY metrics.cost_micros DESC LIMIT 50"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http-fetch-keywords-1",
+      "name": "Fetch Keyword Performance",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 420],
+      "notes": "GAQL query: top 50 keywords by spend last 7 days"
+    },
+    {
+      "parameters": {
+        "jsCode": "const campaignData = $('Fetch Campaign Performance').first().json.results ?? [];\nconst keywordData = $('Fetch Keyword Performance').first().json.results ?? [];\n\nconst campaigns = campaignData.map(r => ({\n  name: r.campaign.name,\n  status: r.campaign.status,\n  impressions: r.metrics.impressions ?? 0,\n  clicks: r.metrics.clicks ?? 0,\n  cost_usd: ((r.metrics.costMicros ?? 0) / 1000000).toFixed(2),\n  conversions: r.metrics.conversions ?? 0,\n  avg_cpc: ((r.metrics.averageCpc ?? 0) / 1000000).toFixed(2),\n  ctr: ((r.metrics.ctr ?? 0) * 100).toFixed(2) + '%'\n}));\n\nconst keywords = keywordData.map(r => ({\n  keyword: r.adGroupCriterion.keyword.text,\n  match_type: r.adGroupCriterion.keyword.matchType,\n  impressions: r.metrics.impressions ?? 0,\n  clicks: r.metrics.clicks ?? 0,\n  cost_usd: ((r.metrics.costMicros ?? 0) / 1000000).toFixed(2),\n  avg_cpc: ((r.metrics.averageCpc ?? 0) / 1000000).toFixed(2),\n  quality_score: r.adGroupCriterion.qualityInfo?.qualityScore ?? 'N/A'\n}));\n\nconst totals = {\n  total_spend: campaigns.reduce((s, c) => s + parseFloat(c.cost_usd), 0).toFixed(2),\n  total_clicks: campaigns.reduce((s, c) => s + parseInt(c.clicks), 0),\n  total_impressions: campaigns.reduce((s, c) => s + parseInt(c.impressions), 0),\n  total_conversions: campaigns.reduce((s, c) => s + parseFloat(c.conversions), 0)\n};\n\nreturn [{ json: { campaigns, keywords, totals, report_date: new Date().toISOString().split('T')[0] } }];"
+      },
+      "id": "code-transform-data-1",
+      "name": "Transform Report Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": { "value": "={{ $env.GOOGLE_SHEETS_ID }}" },
+        "sheetName": { "value": "Weekly Reports" },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {}
+      },
+      "id": "sheets-write-report-1",
+      "name": "Write to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [940, 180],
+      "notes": "TODO: Add Google Sheets credential. Set GOOGLE_SHEETS_ID env var."
+    },
+    {
+      "parameters": {
+        "model": "claude-sonnet-4-6",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a Google Ads expert analyst. Analyze the weekly performance data and provide a concise summary with:\n1. Top performers (campaigns/keywords doing well)\n2. Underperformers that need attention\n3. 3-5 specific actionable optimization recommendations\n4. One sentence overall account health assessment\n\nKeep it under 300 words. Format for Telegram (no markdown headers, use emojis for scannability)."
+            },
+            {
+              "role": "user",
+              "content": "={{ 'Weekly Google Ads Report\\n\\nTotal Spend: $' + $json.totals.total_spend + '\\nTotal Clicks: ' + $json.totals.total_clicks + '\\nTotal Impressions: ' + $json.totals.total_impressions + '\\nTotal Conversions: ' + $json.totals.total_conversions + '\\n\\nCampaign Data:\\n' + JSON.stringify($json.campaigns, null, 2) + '\\n\\nTop Keywords:\\n' + JSON.stringify($json.keywords.slice(0, 20), null, 2) }}"
+            }
+          ]
+        },
+        "options": { "maxTokens": 1024 }
+      },
+      "id": "claude-analyze-1",
+      "name": "Claude: Analyze Performance",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [940, 420],
+      "notes": "TODO: Add Anthropic credential"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "={{ '📊 <b>Weekly Google Ads Report</b>\\n' + $('Transform Report Data').first().json.report_date + '\\n\\n💰 Spend: $' + $('Transform Report Data').first().json.totals.total_spend + '\\n🖱 Clicks: ' + $('Transform Report Data').first().json.totals.total_clicks + '\\n👁 Impressions: ' + $('Transform Report Data').first().json.totals.total_impressions + '\\n🎯 Conversions: ' + $('Transform Report Data').first().json.totals.total_conversions + '\\n\\n🤖 Claude Analysis:\\n' + $json.text }}",
+        "additionalFields": { "parse_mode": "HTML" }
+      },
+      "id": "telegram-report-1",
+      "name": "Send Telegram Report",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1160, 300],
+      "notes": "TODO: Add Telegram credential. Set TELEGRAM_CHAT_ID env var."
+    }
+  ],
+  "connections": {
+    "Every Monday 8AM": {
+      "main": [
+        [
+          { "node": "Fetch Campaign Performance", "type": "main", "index": 0 },
+          { "node": "Fetch Keyword Performance", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch Campaign Performance": {
+      "main": [[{ "node": "Transform Report Data", "type": "main", "index": 0 }]]
+    },
+    "Fetch Keyword Performance": {
+      "main": [[{ "node": "Transform Report Data", "type": "main", "index": 0 }]]
+    },
+    "Transform Report Data": {
+      "main": [
+        [
+          { "node": "Write to Google Sheets", "type": "main", "index": 0 },
+          { "node": "Claude: Analyze Performance", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Write to Google Sheets": {
+      "main": [[{ "node": "Send Telegram Report", "type": "main", "index": 0 }]]
+    },
+    "Claude: Analyze Performance": {
+      "main": [[{ "node": "Send Telegram Report", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "_setup_notes": {
+    "credentials_needed": [
+      "Google Ads OAuth2 (with Developer Token)",
+      "Google Sheets OAuth2",
+      "Anthropic API",
+      "Telegram API"
+    ],
+    "env_vars": [
+      "GOOGLE_ADS_CUSTOMER_ID - Your 10-digit customer ID (no dashes)",
+      "GOOGLE_SHEETS_ID - The ID from your Google Sheet URL",
+      "TELEGRAM_CHAT_ID - Your personal Telegram chat ID"
+    ],
+    "google_sheets_setup": "Create a sheet with tab named 'Weekly Reports'. See SETUP-03-Google-Sheets.md"
+  }
+}

@@ -1,0 +1,175 @@
+{
+  "name": "[PROD] Google Ads Manager - Campaign Builder",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "google-ads-build-campaign",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger-1",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "notes": "Payload: { product, goal, daily_budget_usd, match_types, keywords[], customer_id }"
+    },
+    {
+      "parameters": {
+        "model": "claude-sonnet-4-6",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a Google Ads expert. Given a product/service and goal, generate a complete campaign structure in JSON format. Output ONLY valid JSON, no markdown, no explanation.\n\nJSON format:\n{\n  \"campaign_name\": \"...\",\n  \"campaign_type\": \"SEARCH\",\n  \"bidding_strategy\": \"MAXIMIZE_CONVERSIONS | TARGET_CPA | MANUAL_CPC\",\n  \"daily_budget_usd\": 0,\n  \"ad_groups\": [\n    {\n      \"name\": \"...\",\n      \"keywords\": [\n        { \"text\": \"...\", \"match_type\": \"BROAD | PHRASE | EXACT\" }\n      ],\n      \"ads\": [\n        {\n          \"headlines\": [\"...\", \"...\", \"...\"],\n          \"descriptions\": [\"...\", \"...\"]\n        }\n      ]\n    }\n  ]\n}"
+            },
+            {
+              "role": "user",
+              "content": "={{ 'Build a Google Ads campaign for:\\nProduct/Service: ' + $json.body.product + '\\nGoal: ' + $json.body.goal + '\\nDaily Budget: $' + $json.body.daily_budget_usd + '\\nMatch Types to use: ' + ($json.body.match_types ?? 'PHRASE, EXACT') + '\\nSeed keywords (optional): ' + ($json.body.keywords ? $json.body.keywords.join(', ') : 'Generate based on product') }}"
+            }
+          ]
+        },
+        "options": { "maxTokens": 4096 }
+      },
+      "id": "claude-generate-structure-1",
+      "name": "Claude: Generate Campaign Structure",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [460, 300],
+      "notes": "TODO: Add Anthropic credential"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.text;\nconst jsonStr = raw.replace(/```json\\n?|```/g, '').trim();\nconst campaign = JSON.parse(jsonStr);\nreturn [{ json: { campaign, customer_id: $('webhook-trigger-1').first().json.body.customer_id } }];"
+      },
+      "id": "code-parse-structure-1",
+      "name": "Parse Campaign JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://googleads.googleapis.com/v17/customers/{{ $json.customer_id }}/campaigns:mutate",
+        "authentication": "oAuth2",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "developer-token", "value": "={{ $credentials.developerToken }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "=",
+              "value": "={{ JSON.stringify({ operations: [{ create: { name: $json.campaign.campaign_name, advertisingChannelType: $json.campaign.campaign_type, status: 'PAUSED', campaignBudget: 'customers/' + $json.customer_id + '/campaignBudgets/' + $json.budget_resource_name, biddingStrategyType: $json.campaign.bidding_strategy } }] }) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http-create-campaign-1",
+      "name": "Create Campaign",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 180],
+      "notes": "Step 1 of 3: Create the campaign shell (paused)"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://googleads.googleapis.com/v17/customers/{{ $('Parse Campaign JSON').first().json.customer_id }}/adGroups:mutate",
+        "authentication": "oAuth2",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "developer-token", "value": "={{ $credentials.developerToken }}" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "=",
+              "value": "={{ JSON.stringify({ operations: $('Parse Campaign JSON').first().json.campaign.ad_groups.map(ag => ({ create: { name: ag.name, campaign: $json.results[0].resourceName, status: 'ENABLED', type: 'SEARCH_STANDARD' } })) }) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http-create-adgroups-1",
+      "name": "Create Ad Groups",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 300],
+      "notes": "Step 2 of 3: Create ad groups under the campaign"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "={{ '🚀 Campaign Built!\\n\\n<b>' + $('Parse Campaign JSON').first().json.campaign.campaign_name + '</b>\\n\\nAd Groups: ' + $('Parse Campaign JSON').first().json.campaign.ad_groups.length + '\\nBudget: $' + $('Parse Campaign JSON').first().json.campaign.daily_budget_usd + '/day\\nStatus: PAUSED (review before enabling)\\n\\n⚠️ Review in Google Ads before enabling.' }}",
+        "additionalFields": { "parse_mode": "HTML" }
+      },
+      "id": "telegram-confirm-1",
+      "name": "Send Telegram Confirmation",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1120, 300],
+      "notes": "TODO: Add Telegram credential"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, campaign_name: $('Parse Campaign JSON').first().json.campaign.campaign_name, status: 'PAUSED', timestamp: new Date().toISOString() }) }}"
+      },
+      "id": "webhook-response-1",
+      "name": "Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1320, 300]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [[{ "node": "Claude: Generate Campaign Structure", "type": "main", "index": 0 }]]
+    },
+    "Claude: Generate Campaign Structure": {
+      "main": [[{ "node": "Parse Campaign JSON", "type": "main", "index": 0 }]]
+    },
+    "Parse Campaign JSON": {
+      "main": [[{ "node": "Create Campaign", "type": "main", "index": 0 }]]
+    },
+    "Create Campaign": {
+      "main": [[{ "node": "Create Ad Groups", "type": "main", "index": 0 }]]
+    },
+    "Create Ad Groups": {
+      "main": [[{ "node": "Send Telegram Confirmation", "type": "main", "index": 0 }]]
+    },
+    "Send Telegram Confirmation": {
+      "main": [[{ "node": "Webhook Response", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "_setup_notes": {
+    "webhook_payload": {
+      "product": "Solar panel installation services",
+      "goal": "Lead generation",
+      "daily_budget_usd": 50,
+      "match_types": "PHRASE, EXACT",
+      "keywords": ["solar panels", "solar installation", "residential solar"],
+      "customer_id": "YOUR_CUSTOMER_ID"
+    },
+    "credentials_needed": [
+      "Google Ads OAuth2 (with Developer Token)",
+      "Anthropic API",
+      "Telegram API"
+    ],
+    "note": "Campaign is created PAUSED. Always review in Google Ads UI before enabling."
+  }
+}

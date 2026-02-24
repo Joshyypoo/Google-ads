@@ -1,0 +1,35 @@
+{
+  "_comment": "Add the 'google-ads-mcp' block to your Claude Code MCP settings.",
+  "_instructions": [
+    "1. Open Claude Code settings: /mcp in the chat, or edit ~/.claude/settings.json",
+    "2. Add the 'google-ads-mcp' entry under 'mcpServers'",
+    "3. Replace all YOUR_* placeholders with your actual values",
+    "4. Remove LOGIN_CUSTOMER_ID if you do NOT have a Manager (MCC) account",
+    "5. Restart Claude Code to load the MCP server",
+    "6. Test by asking Claude: 'list my Google Ads accounts'"
+  ],
+  "mcpServers": {
+    "google-ads-mcp": {
+      "command": "pipx",
+      "args": [
+        "run",
+        "--spec",
+        "git+https://github.com/googleads/google-ads-mcp.git",
+        "google-ads-mcp"
+      ],
+      "env": {
+        "GOOGLE_APPLICATION_CREDENTIALS": "REPLACE_WITH_FULL_PATH/Google-Ads-Manager/MCP-CONFIG/credentials.json",
+        "GOOGLE_PROJECT_ID": "YOUR_GOOGLE_CLOUD_PROJECT_ID",
+        "GOOGLE_ADS_DEVELOPER_TOKEN": "YOUR_22_CHAR_DEVELOPER_TOKEN",
+        "LOGIN_CUSTOMER_ID": "YOUR_MCC_ACCOUNT_ID_NO_DASHES"
+      }
+    }
+  },
+  "_prereqs": {
+    "pipx": "Install with: pip install pipx  (then: pipx ensurepath)",
+    "credentials_json": "See SETUP-GUIDES/SETUP-01-Google-Ads-API.md for how to generate this file",
+    "developer_token": "Found in: Google Ads → Tools → API Center → Developer Token",
+    "project_id": "Found in: Google Cloud Console → Project selector (top bar)",
+    "login_customer_id": "Your MCC account ID — the top-level manager account number (no dashes)"
+  }
+}

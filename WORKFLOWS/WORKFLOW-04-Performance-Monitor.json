@@ -1,0 +1,137 @@
+{
+  "name": "[PROD] Google Ads Manager - Performance Monitor",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "cronExpression", "expression": "0 18 * * 1-5" }]
+        }
+      },
+      "id": "schedule-trigger-1",
+      "name": "Weekdays 6PM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300],
+      "notes": "Runs Mon-Fri at 6 PM. Checks for anomalies from the day."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://googleads.googleapis.com/v17/customers/{{ $env.GOOGLE_ADS_CUSTOMER_ID }}/googleAds:search",
+        "authentication": "oAuth2",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "developer-token", "value": "={{ $credentials.developerToken }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "SELECT campaign.name, campaign.status, campaign_budget.amount_micros, metrics.cost_micros, metrics.impressions, metrics.clicks, metrics.ctr, metrics.average_cpc FROM campaign WHERE segments.date DURING TODAY AND campaign.status = 'ENABLED' ORDER BY metrics.cost_micros DESC"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http-fetch-today-1",
+      "name": "Fetch Today's Performance",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 300],
+      "notes": "Gets today's data for all enabled campaigns"
+    },
+    {
+      "parameters": {
+        "jsCode": "const results = $input.first().json.results ?? [];\nconst alerts = [];\n\n// Thresholds — adjust these to your account's norms\nconst THRESHOLDS = {\n  budget_pct_warning: 0.90,       // Alert if campaign spent >= 90% of daily budget\n  budget_pct_exhausted: 1.0,      // Alert if campaign budget exhausted\n  cpc_spike_multiplier: 2.0,      // Alert if avg CPC is 2x your target CPC\n  target_cpc_usd: 2.00,           // Your expected CPC (adjust per account)\n  min_impressions_threshold: 10,  // Ignore campaigns with very low impressions\n  low_ctr_threshold: 0.005        // Alert if CTR falls below 0.5%\n};\n\nfor (const r of results) {\n  const campaignName = r.campaign.name;\n  const budgetMicros = r.campaignBudget?.amountMicros ?? 0;\n  const spendMicros = r.metrics.costMicros ?? 0;\n  const impressions = parseInt(r.metrics.impressions ?? 0);\n  const ctr = r.metrics.ctr ?? 0;\n  const avgCpc = (r.metrics.averageCpc ?? 0) / 1000000;\n\n  if (budgetMicros > 0) {\n    const budgetUsedPct = spendMicros / budgetMicros;\n    if (budgetUsedPct >= THRESHOLDS.budget_pct_exhausted) {\n      alerts.push({ type: '🔴 BUDGET EXHAUSTED', campaign: campaignName, detail: `$${(spendMicros/1000000).toFixed(2)} of $${(budgetMicros/1000000).toFixed(2)} budget used` });\n    } else if (budgetUsedPct >= THRESHOLDS.budget_pct_warning) {\n      alerts.push({ type: '🟡 BUDGET WARNING', campaign: campaignName, detail: `${(budgetUsedPct*100).toFixed(0)}% of daily budget spent` });\n    }\n  }\n\n  if (impressions >= THRESHOLDS.min_impressions_threshold) {\n    if (avgCpc > THRESHOLDS.target_cpc_usd * THRESHOLDS.cpc_spike_multiplier) {\n      alerts.push({ type: '🟡 CPC SPIKE', campaign: campaignName, detail: `Avg CPC $${avgCpc.toFixed(2)} — ${THRESHOLDS.cpc_spike_multiplier}x above target $${THRESHOLDS.target_cpc_usd}` });\n    }\n    if (ctr < THRESHOLDS.low_ctr_threshold) {\n      alerts.push({ type: '🟡 LOW CTR', campaign: campaignName, detail: `CTR ${(ctr*100).toFixed(2)}% — below ${(THRESHOLDS.low_ctr_threshold*100).toFixed(1)}% threshold` });\n    }\n  }\n}\n\nreturn [{ json: { alerts, has_alerts: alerts.length > 0, alert_count: alerts.length, check_date: new Date().toISOString().split('T')[0] } }];"
+      },
+      "id": "code-check-anomalies-1",
+      "name": "Check for Anomalies",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300],
+      "notes": "Edit THRESHOLDS object to match your account norms"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "id": "has-alerts",
+              "leftValue": "={{ $json.has_alerts }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ]
+        }
+      },
+      "id": "if-has-alerts-1",
+      "name": "Any Alerts?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "={{ '⚠️ <b>Google Ads Alerts — ' + $json.check_date + '</b>\\n\\n' + $json.alerts.map(a => a.type + '\\n📋 ' + a.campaign + '\\n   ' + a.detail).join('\\n\\n') + '\\n\\n💡 Ask Claude to analyze and suggest fixes.' }}",
+        "additionalFields": { "parse_mode": "HTML" }
+      },
+      "id": "telegram-alert-1",
+      "name": "Send Telegram Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1120, 180],
+      "notes": "Only fires if anomalies were detected"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "✅ Daily Google Ads check complete — no anomalies detected.",
+        "additionalFields": {}
+      },
+      "id": "telegram-clear-1",
+      "name": "Send All Clear",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1120, 420],
+      "notes": "Optional — comment out if you don't want daily 'all clear' messages"
+    }
+  ],
+  "connections": {
+    "Weekdays 6PM": {
+      "main": [[{ "node": "Fetch Today's Performance", "type": "main", "index": 0 }]]
+    },
+    "Fetch Today's Performance": {
+      "main": [[{ "node": "Check for Anomalies", "type": "main", "index": 0 }]]
+    },
+    "Check for Anomalies": {
+      "main": [[{ "node": "Any Alerts?", "type": "main", "index": 0 }]]
+    },
+    "Any Alerts?": {
+      "main": [
+        [{ "node": "Send Telegram Alert", "type": "main", "index": 0 }],
+        [{ "node": "Send All Clear", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "_setup_notes": {
+    "credentials_needed": [
+      "Google Ads OAuth2 (with Developer Token)",
+      "Telegram API"
+    ],
+    "env_vars": [
+      "GOOGLE_ADS_CUSTOMER_ID",
+      "TELEGRAM_CHAT_ID"
+    ],
+    "customization": "Edit the THRESHOLDS object in 'Check for Anomalies' code node to match your account's normal ranges. Start with loose thresholds and tighten over time.",
+    "alert_types": ["BUDGET EXHAUSTED", "BUDGET WARNING (90%+)", "CPC SPIKE (2x target)", "LOW CTR (<0.5%)"]
+  }
+}

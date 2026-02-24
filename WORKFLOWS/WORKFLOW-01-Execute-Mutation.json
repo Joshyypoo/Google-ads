@@ -1,0 +1,199 @@
+{
+  "name": "[PROD] Google Ads Manager - Execute Mutation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "google-ads-mutation",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger-1",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "google-ads-mutation"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "id": "action-route",
+              "leftValue": "={{ $json.body.action }}",
+              "rightValue": "pause_campaign",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "router-action-1",
+      "name": "Route by Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [460, 300],
+      "notes": "Routes: pause_campaign | enable_campaign | update_budget | update_bid | update_cpc"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://googleads.googleapis.com/v17/customers/{{ $json.body.customer_id }}/campaigns:mutate",
+        "authentication": "oAuth2",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "developer-token", "value": "={{ $credentials.developerToken }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "=",
+              "value": "={{ JSON.stringify({ operations: [{ update: { resourceName: 'customers/' + $json.body.customer_id + '/campaigns/' + $json.body.campaign_id, status: 'PAUSED' }, updateMask: 'status' }] }) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http-pause-campaign-1",
+      "name": "Pause Campaign",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 180],
+      "notes": "Google Ads API: Pause a campaign by ID"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://googleads.googleapis.com/v17/customers/{{ $json.body.customer_id }}/campaigns:mutate",
+        "authentication": "oAuth2",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "developer-token", "value": "={{ $credentials.developerToken }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "=",
+              "value": "={{ JSON.stringify({ operations: [{ update: { resourceName: 'customers/' + $json.body.customer_id + '/campaigns/' + $json.body.campaign_id, status: 'ENABLED' }, updateMask: 'status' }] }) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http-enable-campaign-1",
+      "name": "Enable Campaign",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 300],
+      "notes": "Google Ads API: Enable a paused campaign"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://googleads.googleapis.com/v17/customers/{{ $json.body.customer_id }}/campaignBudgets:mutate",
+        "authentication": "oAuth2",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "developer-token", "value": "={{ $credentials.developerToken }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "=",
+              "value": "={{ JSON.stringify({ operations: [{ update: { resourceName: 'customers/' + $json.body.customer_id + '/campaignBudgets/' + $json.body.budget_id, amountMicros: ($json.body.new_budget_usd * 1000000).toString() }, updateMask: 'amountMicros' }] }) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http-update-budget-1",
+      "name": "Update Budget",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 420],
+      "notes": "Google Ads API: Change daily budget. new_budget_usd in body."
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "={{ '✅ Google Ads Mutation Complete\\n\\nAction: ' + $('webhook-trigger-1').item.json.body.action + '\\nTarget: ' + ($('webhook-trigger-1').item.json.body.campaign_name ?? $('webhook-trigger-1').item.json.body.campaign_id) + '\\n\\nAPI Response: ' + JSON.stringify($json) }}",
+        "additionalFields": { "parse_mode": "HTML" }
+      },
+      "id": "telegram-confirm-1",
+      "name": "Send Telegram Confirmation",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [900, 300],
+      "notes": "TODO: Add Telegram credential. Set TELEGRAM_CHAT_ID env var."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, action: $('webhook-trigger-1').item.json.body.action, timestamp: new Date().toISOString() }) }}"
+      },
+      "id": "webhook-response-1",
+      "name": "Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1100, 300]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [[{ "node": "Route by Action", "type": "main", "index": 0 }]]
+    },
+    "Route by Action": {
+      "main": [
+        [{ "node": "Pause Campaign", "type": "main", "index": 0 }],
+        [{ "node": "Enable Campaign", "type": "main", "index": 0 }],
+        [{ "node": "Update Budget", "type": "main", "index": 0 }]
+      ]
+    },
+    "Pause Campaign": {
+      "main": [[{ "node": "Send Telegram Confirmation", "type": "main", "index": 0 }]]
+    },
+    "Enable Campaign": {
+      "main": [[{ "node": "Send Telegram Confirmation", "type": "main", "index": 0 }]]
+    },
+    "Update Budget": {
+      "main": [[{ "node": "Send Telegram Confirmation", "type": "main", "index": 0 }]]
+    },
+    "Send Telegram Confirmation": {
+      "main": [[{ "node": "Webhook Response", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "instanceId": "google-ads-manager"
+  },
+  "_setup_notes": {
+    "webhook_payload_format": {
+      "action": "pause_campaign | enable_campaign | update_budget | update_bid",
+      "customer_id": "YOUR_GOOGLE_ADS_CUSTOMER_ID",
+      "campaign_id": "CAMPAIGN_RESOURCE_NAME_OR_ID",
+      "campaign_name": "Human readable name (for Telegram message)",
+      "budget_id": "Required for update_budget action",
+      "new_budget_usd": "Required for update_budget (e.g. 50 = $50/day)"
+    },
+    "credentials_needed": [
+      "Google Ads OAuth2 (add Developer Token as custom field)",
+      "Telegram API"
+    ],
+    "env_vars": ["TELEGRAM_CHAT_ID"]
+  }
+}

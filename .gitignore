@@ -1,0 +1,14 @@
+# Credentials — NEVER commit these
+MCP-CONFIG/credentials.json
+MCP-CONFIG/google-ads.yaml
+*.json.key
+*credentials*.json
+*service-account*.json
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+*.log
